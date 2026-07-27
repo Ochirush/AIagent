@@ -35,6 +35,28 @@ class GraphImporterTests(unittest.TestCase):
         self.assertEqual(entities[0]["properties"]["роль"], "свидетель")
         self.assertEqual(len(entities), 1)
 
+    def test_prepares_clean_embedding_text_from_allowed_fields(self):
+        entities = Neo4jGraphWriter._normalise_entities([{
+            "type": "event", "name": "Избиение",
+            "properties": {"event_type": "избиение", "date": "11.02.2015",
+                           "description": "Мужчине наносили удары.",
+                           "confidence": 0.31, "internal_note": "не включать"},
+        }], "case", "document")
+        properties = entities[0]["properties"]
+        self.assertTrue(properties["embedding_ready"])
+        self.assertEqual(properties["embedding_text"],
+                         "Событие: Избиение. Тип: избиение. Дата: 11.02.2015. "
+                         "Описание: Мужчине наносили удары.")
+        self.assertNotIn("confidence", properties["embedding_text"])
+        self.assertNotIn("internal_note", properties["embedding_text"])
+        self.assertEqual(len(properties["embedding_source_hash"]), 64)
+
+    def test_marks_time_as_not_ready_for_embedding(self):
+        entities = Neo4jGraphWriter._normalise_entities(
+            [{"type": "time", "name": "11.02.2015", "properties": {}}], "case", "document")
+        self.assertFalse(entities[0]["properties"]["embedding_ready"])
+        self.assertNotIn("embedding_text", entities[0]["properties"])
+
     def test_normalises_subject_relations_and_event_direction(self):
         entities = Neo4jGraphWriter._normalise_entities([
             {"type": "person", "name": "Панова"},

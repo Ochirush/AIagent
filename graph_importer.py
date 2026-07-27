@@ -18,6 +18,17 @@ from neo4j import GraphDatabase
 
 NODE_TYPES = {"person": "Person", "case": "Case", "event": "Event", "location": "Location",
               "evidence": "Evidence", "document": "Document", "organization": "Organization", "time": "Time"}
+VECTOR_FIELD_LABELS = {
+    "person": (("роль", "Роль"), ("aliases", "Другие имена"), ("должность", "Должность")),
+    "event": (("тип", "Тип"), ("дата", "Дата"), ("время", "Время"),
+              ("описание", "Описание"), ("тема", "Тема"), ("результат", "Результат")),
+    "location": (("address", "Адрес"), ("адрес", "Адрес"),
+                 ("description", "Описание"), ("описание", "Описание")),
+    "organization": (("description", "Описание"), ("описание", "Описание"),
+                     ("address", "Адрес"), ("адрес", "Адрес")),
+    "evidence": (("type", "Тип"), ("тип", "Тип"),
+                 ("description", "Описание"), ("описание", "Описание")),
+}
 ENTITY_TYPE_ALIASES = {
     "человек": "person", "персона": "person", "лицо": "person",
     "событие": "event", "действие": "event",
@@ -462,8 +473,11 @@ class Neo4jGraphWriter:
     def _write_transaction(tx: Any, document_id: str, case_id: str, source: Path, text: str, case_number: str,
                            entities: list[dict[str, Any]], relations: list[dict[str, Any]], by_name: dict[str, dict[str, Any]]) -> None:
         tx.run("MERGE (c:Case {number:$number}) ON CREATE SET c.id=$id", id=case_id, number=case_number)
-        tx.run("MERGE (d:Document {id:$id}) SET d.name=$name, d.path=$path, d.text=$text, d.imported_at=datetime()",
-               id=document_id, name=source.name, path=str(source), text=text)
+        tx.run("MERGE (d:Document {id:$id}) "
+               "SET d.name=$name, d.path=$path, d.text=$text, d.imported_at=datetime(), "
+               "d.embedding_ready=false, d.source_text_hash=$text_hash",
+               id=document_id, name=source.name, path=str(source), text=text,
+               text_hash=hashlib.sha256(text.encode("utf-8")).hexdigest())
         tx.run("MATCH (d:Document {id:$document_id}),(c:Case {number:$case_number}) MERGE (d)-[:ОТНОСИТСЯ_К_ДЕЛУ]->(c)",
                document_id=document_id, case_number=case_number)
         for entity in entities:
@@ -519,6 +533,37 @@ class Neo4jGraphWriter:
         return result
 
     @staticmethod
+    def _embedding_metadata(entity_type: str, name: str, properties: dict[str, Any]) -> dict[str, Any]:
+        """Build a clean, deterministic source string for future embeddings."""
+        heading = {
+            "person": "Персона", "event": "Событие", "location": "Место",
+            "organization": "Организация", "evidence": "Доказательство",
+        }.get(entity_type)
+        if not heading:
+            return {"embedding_ready": False}
+
+        parts = [f"{heading}: {name}"]
+        seen_values: set[tuple[str, str]] = set()
+        for key, label in VECTOR_FIELD_LABELS[entity_type]:
+            value = properties.get(key)
+            if value in (None, "", [], "не установлена", "не указан"):
+                continue
+            if isinstance(value, list):
+                value = ", ".join(str(item).strip() for item in value if str(item).strip())
+            value = re.sub(r"\s+", " ", str(value)).strip()
+            marker = (label.casefold(), value.casefold())
+            if value and marker not in seen_values:
+                seen_values.add(marker)
+                parts.append(f"{label}: {value}")
+
+        embedding_text = ". ".join(part.rstrip(".") for part in parts) + "."
+        return {
+            "embedding_ready": True,
+            "embedding_text": embedding_text,
+            "embedding_source_hash": hashlib.sha256(embedding_text.encode("utf-8")).hexdigest(),
+        }
+
+    @staticmethod
     def _normalise_entities(raw: Iterable[Any], case_id: str, document_id: str) -> list[dict[str, Any]]:
         result, seen = [], set()
         for value in raw:
@@ -542,6 +587,7 @@ class Neo4jGraphWriter:
                 key_names = {"event_type": "тип", "date": "дата", "time": "время",
                              "description": "описание", "topic": "тема", "result": "результат"}
                 properties = {key_names.get(key, key): item for key, item in properties.items()}
+            properties.update(Neo4jGraphWriter._embedding_metadata(entity_type, name, properties))
             properties.update({"name": name, "entity_type": entity_type})
             # Устойчивые сущности объединяются между документами одного дела.
             # События и доказательства остаются привязаны к документу-источнику.
