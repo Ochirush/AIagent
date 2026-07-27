@@ -75,6 +75,33 @@ class GraphImporterTests(unittest.TestCase):
         self.assertNotIn("phone", properties)
         self.assertEqual(properties["дата_рождения"], "15.04.1985")
 
+    def test_prefers_valid_natural_embedding_text(self):
+        natural_text = (
+            "Свидетель описал обстоятельства происшествия и сообщил, кого видел на месте ночью. "
+            "Он связал участника конфликта с последующими действиями других присутствовавших лиц. "
+            "Его показания уточняют последовательность событий, место встречи и характер разговора. "
+            "Из анкетных сведений известно, что он работает инженером и проживает в Калуге."
+        )
+        entities = Neo4jGraphWriter._normalise_entities([{
+            "type": "person", "name": "Иванов Иван Иванович",
+            "properties": {"role": "свидетель", "embedding_text": natural_text},
+        }], "case", "document")
+        self.assertEqual(entities[0]["properties"]["embedding_text"], natural_text)
+
+    def test_rejects_generated_embedding_with_sensitive_identifier(self):
+        unsafe_text = (
+            "Свидетель сообщил обстоятельства происшествия и назвал других участников дела. "
+            "Он наблюдал конфликт и пояснил последовательность действий присутствовавших людей. "
+            "Эти сведения помогают установить место и время события, а также связи между участниками. "
+            "Паспорт 00 00 000000 был указан при оформлении протокола допроса."
+        )
+        entities = Neo4jGraphWriter._normalise_entities([{
+            "type": "person", "name": "Иванов Иван Иванович",
+            "properties": {"role": "свидетель", "embedding_text": unsafe_text},
+        }], "case", "document")
+        self.assertNotEqual(entities[0]["properties"]["embedding_text"], unsafe_text)
+        self.assertNotIn("000000", entities[0]["properties"]["embedding_text"])
+
     def test_accepts_birth_place_relation(self):
         entities = Neo4jGraphWriter._normalise_entities([
             {"type": "person", "name": "Иванов Иван", "properties": {}},

@@ -459,7 +459,7 @@ class QwenExtractor:
     def extract(self, text: str, case_number: str, document_name: str) -> dict[str, Any]:
         subject_prompt = f"""Ты извлекаешь факты из материалов уголовного дела. Не выдумывай факты.\n
 Дело: {case_number}\nДокумент: {document_name}\nТекст:\n{text}\n\nВерни только JSON следующей структуры:\n{{
-  "entities": [{{"type":"person|event|location|evidence|organization|time", "name":"краткое уникальное название", "properties":{{"role":"процессуальная роль person", "birth_date":"дата рождения person", "birth_place":"место рождения person", "citizenship":"гражданство person", "education":"образование person", "occupation":"профессия person", "workplace":"место работы person", "position":"должность person", "residence":"место проживания person", "event_type":"тип event", "date":"дата event", "time":"время event", "description":"что произошло", "topic":"тема разговора или звонка"}}}}],
+  "entities": [{{"type":"person|event|location|evidence|organization|time", "name":"краткое уникальное название", "properties":{{"role":"процессуальная роль person", "birth_date":"дата рождения person", "birth_place":"место рождения person", "citizenship":"гражданство person", "education":"образование person", "occupation":"профессия person", "workplace":"место работы person", "position":"должность person", "residence":"место проживания person", "event_type":"тип event", "date":"дата event", "time":"время event", "description":"что произошло", "topic":"тема разговора или звонка", "embedding_text":"связная справка для семантического поиска"}}}}],
   "relations": [{{"from":"точное name первой сущности", "type":"PARTICIPATED_IN|OCCURRED_AT|OCCURRED_AT_TIME|HAS_EVIDENCE|WORKS_AT|WORKED_AT|MARRIED_TO|PARENT_OF|CHILD_OF|RELATIVE_OF|LIVES_AT|BORN_IN|KNOWS|RELATED_TO", "to":"точное name второй сущности", "properties":{{"event_role":"роль участника в событии", "confidence":0.0, "quote":"короткая дословная опора"}}}}]
 }}\n
 Построй предметный граф, а не список упоминаний. Обязательно извлеки ВСЕ явно названные персоны,
@@ -479,6 +479,13 @@ BORN_IN и LIVES_AT. Не включай в properties номера паспор
 Используй для персоны наиболее полное ФИО из документа во всех entities и relations. Инициалы,
 краткое имя и полное ФИО одного человека не должны становиться разными сущностями; варианты имени
 запиши в properties.aliases.
+
+Для каждой содержательной person, event, location, organization и evidence создай properties.embedding_text.
+Это связная краткая справка на русском из 3–6 предложений и 40–100 слов. Начинай с наиболее
+различающего: роли в деле, конкретного действия, события и обстоятельств. Включай явно установленные
+связи с другими участниками и событиями. Анкетные сведения упоминай кратко и ближе к концу.
+Не пиши списком «Поле: значение», не начинай одинаковым ярлыком «Персона:», «Событие:» или «Место:».
+Не включай паспортные данные, СНИЛС, ИНН, телефоны, банковские реквизиты и неподтвержденные выводы.
 
 Для каждой персоны укажи properties.role, если роль прямо следует
 из документа: свидетель, потерпевший, подозреваемый, обвиняемый, подсудимый, следователь, адвокат,
@@ -501,12 +508,15 @@ location через OCCURRED_AT, а с датой/временем через OC
 
 Верни только JSON:
 {{
-  "entities": [{{"type":"person|event|location|time", "name":"краткое уникальное название", "properties":{{"event_type":"тип события", "date":"дата", "time":"время", "description":"что произошло", "topic":"тема разговора", "address":"полный адрес места"}}}}],
+  "entities": [{{"type":"person|event|location|time", "name":"краткое уникальное название", "properties":{{"event_type":"тип события", "date":"дата", "time":"время", "description":"что произошло", "topic":"тема разговора", "address":"полный адрес места", "embedding_text":"связная справка 40–100 слов"}}}}],
   "relations": [{{"from":"точное name", "type":"PARTICIPATED_IN|OCCURRED_AT|OCCURRED_AT_TIME", "to":"точное name", "properties":{{"event_role":"роль участника", "confidence":0.0, "quote":"опора в тексте"}}}}]
 }}
 Каждое событие и каждое место обязаны быть ОТДЕЛЬНЫМИ элементами массива entities. Не помещай
 event_type, date, time, description или topic в properties сущности location.
-Направления обязательны: person -> event, event -> location, event -> time."""
+Направления обязательны: person -> event, event -> location, event -> time.
+Для embedding_text пиши 3–6 естественных предложений по-русски: сначала действие и обстоятельства,
+затем связи и второстепенные детали. Не используй формат списка полей и одинаковые начальные ярлыки.
+Не включай чувствительные идентификаторы."""
 
         subject = self._generate(subject_prompt)
         focused = self._generate(build_event_prompt(text))
@@ -658,8 +668,29 @@ class Neo4jGraphWriter:
         return result
 
     @staticmethod
+    def _validated_generated_embedding_text(value: Any) -> str:
+        text = re.sub(r"\s+", " ", str(value or "")).strip()
+        word_count = len(re.findall(r"[\wЁё-]+", text, flags=re.UNICODE))
+        sentence_count = len(re.findall(r"[.!?](?:\s|$)", text))
+        forbidden_start = re.match(r"^(персона|событие|место|организация|доказательство)\s*:", text,
+                                   flags=re.IGNORECASE)
+        sensitive_patterns = (
+            r"\b(?:паспорт|снилс|инн|банковск\w*\s+реквизит\w*)\b",
+            r"(?:\+7|8)[\s()-]*\d{3}[\s()-]*\d{3}[\s-]*\d{2}[\s-]*\d{2}",
+            r"\b\d{2}\s?\d{2}\s?\d{6}\b",
+        )
+        if not (40 <= word_count <= 100 and 3 <= sentence_count <= 6):
+            return ""
+        if forbidden_start or any(re.search(pattern, text, flags=re.IGNORECASE) for pattern in sensitive_patterns):
+            return ""
+        return text
+
+    @staticmethod
     def _embedding_metadata(entity_type: str, name: str, properties: dict[str, Any]) -> dict[str, Any]:
         """Build a clean, deterministic source string for future embeddings."""
+        generated_text = Neo4jGraphWriter._validated_generated_embedding_text(
+            properties.pop("embedding_text", "")
+        )
         heading = {
             "person": "Персона", "event": "Событие", "location": "Место",
             "organization": "Организация", "evidence": "Доказательство",
@@ -668,6 +699,12 @@ class Neo4jGraphWriter:
             return {"embedding_ready": False}
         if properties.get("quality_status") == "needs_review":
             return {"embedding_ready": False}
+        if generated_text:
+            return {
+                "embedding_ready": True,
+                "embedding_text": generated_text,
+                "embedding_source_hash": hashlib.sha256(generated_text.encode("utf-8")).hexdigest(),
+            }
 
         parts = [f"{heading}: {name}"]
         seen_values: set[tuple[str, str]] = set()
