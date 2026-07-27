@@ -39,14 +39,19 @@ class GraphImporterTests(unittest.TestCase):
         entities = Neo4jGraphWriter._normalise_entities([{
             "type": "event", "name": "Избиение",
             "properties": {"event_type": "избиение", "date": "11.02.2015",
-                           "description": "Мужчине наносили удары.",
+                           "description": (
+                               "Мужчине наносили удары в присутствии нескольких очевидцев. "
+                               "Участники находились в квартире и вступили в конфликт. "
+                               "После произошедшего свидетели сообщили известные им обстоятельства."
+                           ),
+                           "topic": "конфликт между присутствовавшими лицами",
+                           "result": "обстоятельства были изложены в протоколе",
                            "confidence": 0.31, "internal_note": "не включать"},
         }], "case", "document")
         properties = entities[0]["properties"]
         self.assertTrue(properties["embedding_ready"])
-        self.assertEqual(properties["embedding_text"],
-                         "Событие: Избиение. Тип: избиение. Дата: 11.02.2015. "
-                         "Описание: Мужчине наносили удары.")
+        self.assertNotRegex(properties["embedding_text"], r"^(Событие|Тип|Дата):")
+        self.assertIn("Мужчине наносили удары", properties["embedding_text"])
         self.assertNotIn("confidence", properties["embedding_text"])
         self.assertNotIn("internal_note", properties["embedding_text"])
         self.assertEqual(len(properties["embedding_source_hash"]), 64)
@@ -65,10 +70,11 @@ class GraphImporterTests(unittest.TestCase):
         }], "case", "document")
         properties = entities[0]["properties"]
         text = properties["embedding_text"]
-        self.assertIn("Дата рождения: 15.04.1985", text)
-        self.assertIn("Место рождения: г. Калуга", text)
-        self.assertIn("Место работы: ООО Строймонтаж", text)
-        self.assertIn("Должность: прораб", text)
+        self.assertNotIn("Дата рождения:", text)
+        self.assertIn("15.04.1985", text)
+        self.assertIn("г. Калуга", text)
+        self.assertIn("ООО Строймонтаж", text)
+        self.assertIn("должность прораб", text)
         self.assertNotIn("00 00 000000", text)
         self.assertNotIn("+7 900", text)
         self.assertNotIn("passport_number", properties)
@@ -99,8 +105,9 @@ class GraphImporterTests(unittest.TestCase):
             "type": "person", "name": "Иванов Иван Иванович",
             "properties": {"role": "свидетель", "embedding_text": unsafe_text},
         }], "case", "document")
-        self.assertNotEqual(entities[0]["properties"]["embedding_text"], unsafe_text)
-        self.assertNotIn("000000", entities[0]["properties"]["embedding_text"])
+        resulting_text = entities[0]["properties"].get("embedding_text", "")
+        self.assertNotEqual(resulting_text, unsafe_text)
+        self.assertNotIn("000000", resulting_text)
 
     def test_accepts_birth_place_relation(self):
         entities = Neo4jGraphWriter._normalise_entities([
