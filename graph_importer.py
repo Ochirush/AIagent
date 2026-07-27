@@ -43,7 +43,17 @@ EVENT_KEYWORDS = {
     "удерж": "удержание", "задерж": "задержание", "предъявлен": "предъявление",
     "поезд": "поездка", "прибыл": "прибытие", "приех": "прибытие",
     "вызов": "вызов", "обращен": "обращение",
+    "выдал": "выдача документа", "выдач": "выдача документа", "паспорт": "выдача документа",
 }
+EVENT_TYPE_ALIASES = {
+    "diligence": "допрос", "interrogation": "допрос", "questioning": "допрос",
+    "beating": "избиение", "assault": "нападение", "call": "звонок",
+    "conversation": "разговор", "meeting": "встреча",
+}
+ORGANIZATION_MARKERS = (
+    "уфмс", "мвд", "следственный комитет", "ооо", "зао", "оао", "пао",
+    "предприятие", "организация", "управление", "министерство", "ведомство",
+)
 RELATION_TYPES = {
     "PARTICIPATED_IN": "УЧАСТВОВАЛ_В",
     "OCCURRED_AT": "ПРОИЗОШЛО_В",
@@ -228,6 +238,101 @@ class QwenExtractor:
         return {"entities": entities, "relations": relations}
 
     @staticmethod
+    def _clean_extraction(extraction: dict[str, Any]) -> dict[str, Any]:
+        """Correct common entity/type errors and merge annotated name variants."""
+        prepared: list[tuple[dict[str, Any], str]] = []
+        name_rewrites: dict[str, str] = {}
+
+        for raw in extraction.get("entities", []):
+            if not isinstance(raw, dict):
+                continue
+            entity = dict(raw)
+            properties = dict(raw.get("properties", {})) if isinstance(raw.get("properties"), dict) else {}
+            entity["properties"] = properties
+            original_name = str(entity.get("name", "")).strip()
+            entity_type = ENTITY_TYPE_ALIASES.get(str(entity.get("type", "")).casefold(),
+                                                  str(entity.get("type", "")).casefold())
+            role = str(properties.get("role", properties.get("роль", ""))).strip().casefold()
+            lowered_name = original_name.casefold()
+
+            if entity_type == "person" and (
+                role == "организация" or any(marker in lowered_name for marker in ORGANIZATION_MARKERS)
+            ):
+                entity_type = "organization"
+                properties.pop("role", None)
+                properties.pop("роль", None)
+            entity["type"] = entity_type
+
+            if entity_type == "event":
+                name_context = original_name.casefold()
+                body_context = " ".join(str(properties.get(key, "")) for key in
+                                        ("description", "описание", "topic", "тема")).casefold()
+                name_type = next((value for key, value in EVENT_KEYWORDS.items() if key in name_context), "")
+                body_type = next((value for key, value in EVENT_KEYWORDS.items() if key in body_context), "")
+                raw_type = str(properties.get("event_type", properties.get("тип", ""))).strip().casefold()
+                normalised_type = name_type or body_type or EVENT_TYPE_ALIASES.get(raw_type, raw_type)
+                if normalised_type:
+                    properties["event_type"] = normalised_type
+                    properties.pop("тип", None)
+                if name_type and body_type and name_type != body_type:
+                    properties["quality_status"] = "needs_review"
+                    properties["quality_issue"] = (
+                        f"Название указывает на «{name_type}», описание — на «{body_type}»"
+                    )
+
+            identity_name = re.sub(r"\(\s*не\s+полное\s+имя\s*\)", "", original_name,
+                                   flags=re.IGNORECASE)
+            identity_name = re.sub(r"\s+", " ", identity_name).strip().casefold()
+            prepared.append((entity, identity_name))
+
+        grouped: dict[tuple[str, str], dict[str, Any]] = {}
+        aliases_by_key: dict[tuple[str, str], set[str]] = {}
+        for entity, identity_name in prepared:
+            key = (str(entity.get("type", "")).casefold(), identity_name)
+            current = grouped.get(key)
+            if current is None:
+                grouped[key] = entity
+                aliases_by_key[key] = set()
+                continue
+            current_name = str(current.get("name", "")).strip()
+            candidate_name = str(entity.get("name", "")).strip()
+            aliases_by_key[key].update({current_name, candidate_name})
+            # Сохраняем пометку о неполном имени, если она была хотя бы в одном варианте.
+            if "не полное имя" in candidate_name.casefold() and "не полное имя" not in current_name.casefold():
+                name_rewrites[current_name.casefold()] = candidate_name
+                current["name"] = candidate_name
+                current_name = candidate_name
+            current_properties = current["properties"]
+            for property_name, value in entity["properties"].items():
+                if property_name not in current_properties or current_properties[property_name] in ("", None, []):
+                    current_properties[property_name] = value
+
+        for entity, identity_name in prepared:
+            key = (str(entity.get("type", "")).casefold(), identity_name)
+            canonical_name = str(grouped[key].get("name", "")).strip()
+            original_name = str(entity.get("name", "")).strip()
+            name_rewrites[original_name.casefold()] = canonical_name
+            aliases = {value for value in aliases_by_key[key] if value and value != canonical_name}
+            if aliases:
+                existing = grouped[key]["properties"].get("aliases", [])
+                if isinstance(existing, str):
+                    existing = [existing]
+                grouped[key]["properties"]["aliases"] = sorted(set(existing) | aliases)
+
+        relations = []
+        for raw in extraction.get("relations", []):
+            if not isinstance(raw, dict):
+                continue
+            relation = dict(raw)
+            for endpoint in ("from", "to"):
+                value = str(relation.get(endpoint, "")).strip()
+                relation[endpoint] = name_rewrites.get(value.casefold(), value)
+            relations.append(relation)
+        return QwenExtractor._merge_extractions(
+            {"entities": list(grouped.values()), "relations": relations}
+        )
+
+    @staticmethod
     def _expand_combined_event_locations(extraction: dict[str, Any]) -> dict[str, Any]:
         """Recover events that Qwen incorrectly embeds into people or locations."""
         entities = []
@@ -389,10 +494,14 @@ event_type, date, time, description или topic в properties сущности 
 
         subject = self._generate(subject_prompt)
         focused = self._generate(build_event_prompt(text))
-        merged = self._expand_combined_event_locations(self._merge_extractions(subject, focused))
+        merged = self._expand_combined_event_locations(
+            self._clean_extraction(self._merge_extractions(subject, focused))
+        )
         if not self._has_event_participants(merged):
             chunk_results = [self._generate(build_event_prompt(chunk)) for chunk in self._chunk_text(text)]
-            merged = self._expand_combined_event_locations(self._merge_extractions(merged, *chunk_results))
+            merged = self._expand_combined_event_locations(
+                self._clean_extraction(self._merge_extractions(merged, *chunk_results))
+            )
         if not self._has_event_participants(merged):
             people = [str(entity.get("name")) for entity in merged.get("entities", [])
                       if ENTITY_TYPE_ALIASES.get(str(entity.get("type", "")).casefold(),
@@ -413,7 +522,7 @@ event_type, date, time, description или topic в properties сущности 
 "confidence":0.0, "quote":"короткая опора в тексте"}}}}]}}.
 Не связывай человека с событием, если участие не следует из текста."""
                 merged = self._merge_extractions(merged, self._generate(participant_prompt))
-        return merged
+        return self._clean_extraction(merged)
 
 
 class Neo4jGraphWriter:
@@ -541,6 +650,8 @@ class Neo4jGraphWriter:
         }.get(entity_type)
         if not heading:
             return {"embedding_ready": False}
+        if properties.get("quality_status") == "needs_review":
+            return {"embedding_ready": False}
 
         parts = [f"{heading}: {name}"]
         seen_values: set[tuple[str, str]] = set()
@@ -557,6 +668,8 @@ class Neo4jGraphWriter:
                 parts.append(f"{label}: {value}")
 
         embedding_text = ". ".join(part.rstrip(".") for part in parts) + "."
+        if entity_type == "person" and len(parts) == 1:
+            return {"embedding_ready": False}
         return {
             "embedding_ready": True,
             "embedding_text": embedding_text,

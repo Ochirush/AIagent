@@ -57,6 +57,54 @@ class GraphImporterTests(unittest.TestCase):
         self.assertFalse(entities[0]["properties"]["embedding_ready"])
         self.assertNotIn("embedding_text", entities[0]["properties"])
 
+    def test_marks_name_only_person_as_not_ready_for_embedding(self):
+        entities = Neo4jGraphWriter._normalise_entities(
+            [{"type": "person", "name": "Улан", "properties": {}}], "case", "document")
+        self.assertFalse(entities[0]["properties"]["embedding_ready"])
+        self.assertNotIn("embedding_text", entities[0]["properties"])
+
+    def test_merges_incomplete_name_variants_and_rewrites_relations(self):
+        cleaned = QwenExtractor._clean_extraction({
+            "entities": [
+                {"type": "person", "name": "Улан", "properties": {}},
+                {"type": "person", "name": "Улан (не полное имя)", "properties": {"role": "знакомый"}},
+                {"type": "event", "name": "Встреча", "properties": {"event_type": "meeting"}},
+            ],
+            "relations": [{"from": "Улан", "type": "PARTICIPATED_IN", "to": "Встреча",
+                           "properties": {}}],
+        })
+        people = [item for item in cleaned["entities"] if item["type"] == "person"]
+        self.assertEqual(len(people), 1)
+        self.assertEqual(people[0]["name"], "Улан (не полное имя)")
+        self.assertEqual(people[0]["properties"]["aliases"], ["Улан"])
+        self.assertEqual(cleaned["relations"][0]["from"], "Улан (не полное имя)")
+
+    def test_reclassifies_organization_extracted_as_person(self):
+        cleaned = QwenExtractor._clean_extraction({
+            "entities": [{"type": "person", "name": "УФМС России по Калужской области",
+                          "properties": {"role": "организация"}}],
+            "relations": [],
+        })
+        self.assertEqual(cleaned["entities"][0]["type"], "organization")
+        self.assertNotIn("role", cleaned["entities"][0]["properties"])
+
+    def test_normalises_event_type_and_flags_description_conflict(self):
+        cleaned = QwenExtractor._clean_extraction({
+            "entities": [
+                {"type": "event", "name": "допрос специалиста", "properties": {
+                    "event_type": "diligence", "description": "Проведен допрос специалиста."}},
+                {"type": "event", "name": "Допрос Пановой", "properties": {
+                    "event_type": "допрос", "description": "Сотрудник выдал паспорт Пановой."}},
+            ],
+            "relations": [],
+        })
+        first, second = cleaned["entities"]
+        self.assertEqual(first["properties"]["event_type"], "допрос")
+        self.assertNotIn("quality_status", first["properties"])
+        self.assertEqual(second["properties"]["quality_status"], "needs_review")
+        entities = Neo4jGraphWriter._normalise_entities([second], "case", "document")
+        self.assertFalse(entities[0]["properties"]["embedding_ready"])
+
     def test_normalises_subject_relations_and_event_direction(self):
         entities = Neo4jGraphWriter._normalise_entities([
             {"type": "person", "name": "Панова"},
