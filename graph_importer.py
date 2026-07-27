@@ -18,23 +18,6 @@ from neo4j import GraphDatabase
 
 NODE_TYPES = {"person": "Person", "case": "Case", "event": "Event", "location": "Location",
               "evidence": "Evidence", "document": "Document", "organization": "Organization", "time": "Time"}
-VECTOR_FIELD_LABELS = {
-    "person": (
-        ("роль", "Роль"), ("aliases", "Другие имена"),
-        ("дата_рождения", "Дата рождения"), ("место_рождения", "Место рождения"),
-        ("гражданство", "Гражданство"), ("образование", "Образование"),
-        ("профессия", "Профессия"), ("место_работы", "Место работы"),
-        ("должность", "Должность"), ("место_проживания", "Место проживания"),
-    ),
-    "event": (("тип", "Тип"), ("дата", "Дата"), ("время", "Время"),
-              ("описание", "Описание"), ("тема", "Тема"), ("результат", "Результат")),
-    "location": (("address", "Адрес"), ("адрес", "Адрес"),
-                 ("description", "Описание"), ("описание", "Описание")),
-    "organization": (("description", "Описание"), ("описание", "Описание"),
-                     ("address", "Адрес"), ("адрес", "Адрес")),
-    "evidence": (("type", "Тип"), ("тип", "Тип"),
-                 ("description", "Описание"), ("описание", "Описание")),
-}
 ENTITY_TYPE_ALIASES = {
     "человек": "person", "персона": "person", "лицо": "person",
     "событие": "event", "действие": "event",
@@ -686,6 +669,85 @@ class Neo4jGraphWriter:
         return text
 
     @staticmethod
+    def _fallback_natural_embedding_text(entity_type: str, name: str,
+                                         properties: dict[str, Any]) -> str:
+        """Compose factual prose without field labels; return empty when context is sparse."""
+        sentences: list[str] = []
+        if entity_type == "person":
+            role = str(properties.get("роль", "")).strip()
+            if role and role != "не установлена":
+                sentences.append(f"{name} упоминается в материалах дела как {role}.")
+            birth_date = str(properties.get("дата_рождения", "")).strip()
+            birth_place = str(properties.get("место_рождения", "")).strip()
+            citizenship = str(properties.get("гражданство", "")).strip()
+            birth_details = []
+            if birth_date:
+                birth_details.append(f"родился {birth_date}")
+            if birth_place:
+                birth_details.append(f"в {birth_place}")
+            if birth_details:
+                sentence = f"По анкетным сведениям он {' '.join(birth_details)}"
+                if citizenship:
+                    sentence += f" и имеет гражданство {citizenship}"
+                sentences.append(sentence + ".")
+            elif citizenship:
+                sentences.append(f"В документе указано его гражданство: {citizenship}.")
+            education = str(properties.get("образование", "")).strip()
+            occupation = str(properties.get("профессия", "")).strip()
+            workplace = str(properties.get("место_работы", "")).strip()
+            position = str(properties.get("должность", "")).strip()
+            work_parts = []
+            if education:
+                work_parts.append(f"имеет {education} образование")
+            if occupation:
+                work_parts.append(f"работает по профессии {occupation}")
+            if workplace:
+                work_parts.append(f"связан с {workplace}")
+            if position:
+                work_parts.append(f"занимает должность {position}")
+            if work_parts:
+                sentences.append("Также указано, что он " + ", ".join(work_parts) + ".")
+            residence = str(properties.get("место_проживания", "")).strip()
+            if residence:
+                sentences.append(f"В период описываемых событий он проживал в {residence}.")
+        elif entity_type == "event":
+            event_type = str(properties.get("тип", "")).strip()
+            date = str(properties.get("дата", "")).strip()
+            time = str(properties.get("время", "")).strip()
+            lead = f"{name} описывает"
+            lead += f" событие типа «{event_type}»" if event_type else " обстоятельства события"
+            if date:
+                lead += f", произошедшего {date}"
+            if time:
+                lead += f" в период {time}"
+            sentences.append(lead + ".")
+            description = str(properties.get("описание", "")).strip()
+            topic = str(properties.get("тема", "")).strip()
+            result = str(properties.get("результат", "")).strip()
+            if description:
+                sentences.append(description.rstrip(".") + ".")
+            if topic:
+                sentences.append(f"Содержание события связано с темой {topic}.")
+            if result:
+                sentences.append(f"В документе указан результат события: {result}.")
+        elif entity_type == "location":
+            description = str(properties.get("description", properties.get("описание", ""))).strip()
+            address = str(properties.get("address", properties.get("адрес", ""))).strip()
+            if description:
+                sentences.append(f"{name} упоминается как место, где {description.rstrip('.')}.")
+            if address and address.casefold() != name.casefold():
+                sentences.append(f"В документе оно соотнесено с адресом {address}.")
+        elif entity_type == "organization":
+            description = str(properties.get("description", properties.get("описание", ""))).strip()
+            if description:
+                sentences.append(f"{name} участвует в контексте дела следующим образом: {description.rstrip('.')}.")
+        elif entity_type == "evidence":
+            description = str(properties.get("description", properties.get("описание", ""))).strip()
+            if description:
+                sentences.append(f"{name} используется в материалах дела как доказательство. {description.rstrip('.')}.")
+        return " ".join(sentences)
+
+    @staticmethod
     def _embedding_metadata(entity_type: str, name: str, properties: dict[str, Any]) -> dict[str, Any]:
         """Build a clean, deterministic source string for future embeddings."""
         generated_text = Neo4jGraphWriter._validated_generated_embedding_text(
@@ -705,23 +767,10 @@ class Neo4jGraphWriter:
                 "embedding_text": generated_text,
                 "embedding_source_hash": hashlib.sha256(generated_text.encode("utf-8")).hexdigest(),
             }
-
-        parts = [f"{heading}: {name}"]
-        seen_values: set[tuple[str, str]] = set()
-        for key, label in VECTOR_FIELD_LABELS[entity_type]:
-            value = properties.get(key)
-            if value in (None, "", [], "не установлена", "не указан"):
-                continue
-            if isinstance(value, list):
-                value = ", ".join(str(item).strip() for item in value if str(item).strip())
-            value = re.sub(r"\s+", " ", str(value)).strip()
-            marker = (label.casefold(), value.casefold())
-            if value and marker not in seen_values:
-                seen_values.add(marker)
-                parts.append(f"{label}: {value}")
-
-        embedding_text = ". ".join(part.rstrip(".") for part in parts) + "."
-        if entity_type == "person" and len(parts) == 1:
+        embedding_text = Neo4jGraphWriter._validated_generated_embedding_text(
+            Neo4jGraphWriter._fallback_natural_embedding_text(entity_type, name, properties)
+        )
+        if not embedding_text:
             return {"embedding_ready": False}
         return {
             "embedding_ready": True,
