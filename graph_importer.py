@@ -19,7 +19,13 @@ from neo4j import GraphDatabase
 NODE_TYPES = {"person": "Person", "case": "Case", "event": "Event", "location": "Location",
               "evidence": "Evidence", "document": "Document", "organization": "Organization", "time": "Time"}
 VECTOR_FIELD_LABELS = {
-    "person": (("роль", "Роль"), ("aliases", "Другие имена"), ("должность", "Должность")),
+    "person": (
+        ("роль", "Роль"), ("aliases", "Другие имена"),
+        ("дата_рождения", "Дата рождения"), ("место_рождения", "Место рождения"),
+        ("гражданство", "Гражданство"), ("образование", "Образование"),
+        ("профессия", "Профессия"), ("место_работы", "Место работы"),
+        ("должность", "Должность"), ("место_проживания", "Место проживания"),
+    ),
     "event": (("тип", "Тип"), ("дата", "Дата"), ("время", "Время"),
               ("описание", "Описание"), ("тема", "Тема"), ("результат", "Результат")),
     "location": (("address", "Адрес"), ("адрес", "Адрес"),
@@ -54,6 +60,11 @@ ORGANIZATION_MARKERS = (
     "уфмс", "мвд", "следственный комитет", "ооо", "зао", "оао", "пао",
     "предприятие", "организация", "управление", "министерство", "ведомство",
 )
+SENSITIVE_PERSON_FIELDS = {
+    "passport", "passport_number", "passport_series", "паспорт", "номер_паспорта",
+    "серия_паспорта", "snils", "снилс", "inn", "инн", "phone", "телефон",
+    "bank_account", "банковские_реквизиты",
+}
 RELATION_TYPES = {
     "PARTICIPATED_IN": "УЧАСТВОВАЛ_В",
     "OCCURRED_AT": "ПРОИЗОШЛО_В",
@@ -66,6 +77,7 @@ RELATION_TYPES = {
     "CHILD_OF": "РЕБЕНОК",
     "RELATIVE_OF": "РОДСТВЕННИК",
     "LIVES_AT": "ПРОЖИВАЕТ_В",
+    "BORN_IN": "РОДИЛСЯ_В",
     "KNOWS": "ЗНАКОМ_С",
     "RELATED_TO": "СВЯЗАН_С",
 }
@@ -76,6 +88,7 @@ RELATION_TYPE_ALIASES = {
     "РАБОТАЛ_В": "WORKED_AT", "СУПРУГ_СУПРУГА": "MARRIED_TO",
     "РОДИТЕЛЬ": "PARENT_OF", "РЕБЕНОК": "CHILD_OF", "РОДСТВЕННИК": "RELATIVE_OF",
     "ПРОЖИВАЕТ_В": "LIVES_AT", "ЗНАКОМ_С": "KNOWS", "СВЯЗАН_С": "RELATED_TO",
+    "РОДИЛСЯ_В": "BORN_IN",
 }
 RELATION_ENDPOINTS = {
     "PARTICIPATED_IN": ("person", "event"),
@@ -89,6 +102,7 @@ RELATION_ENDPOINTS = {
     "CHILD_OF": ("person", "person"),
     "RELATIVE_OF": ("person", "person"),
     "LIVES_AT": ("person", "location"),
+    "BORN_IN": ("person", "location"),
     "KNOWS": ("person", "person"),
 }
 EXTRACTION_SCHEMA = {
@@ -445,8 +459,8 @@ class QwenExtractor:
     def extract(self, text: str, case_number: str, document_name: str) -> dict[str, Any]:
         subject_prompt = f"""Ты извлекаешь факты из материалов уголовного дела. Не выдумывай факты.\n
 Дело: {case_number}\nДокумент: {document_name}\nТекст:\n{text}\n\nВерни только JSON следующей структуры:\n{{
-  "entities": [{{"type":"person|event|location|evidence|organization|time", "name":"краткое уникальное название", "properties":{{"role":"процессуальная роль person", "event_type":"тип event", "date":"дата event", "time":"время event", "description":"что произошло", "topic":"тема разговора или звонка"}}}}],
-  "relations": [{{"from":"точное name первой сущности", "type":"PARTICIPATED_IN|OCCURRED_AT|OCCURRED_AT_TIME|HAS_EVIDENCE|WORKS_AT|WORKED_AT|MARRIED_TO|PARENT_OF|CHILD_OF|RELATIVE_OF|LIVES_AT|KNOWS|RELATED_TO", "to":"точное name второй сущности", "properties":{{"event_role":"роль участника в событии", "confidence":0.0, "quote":"короткая дословная опора"}}}}]
+  "entities": [{{"type":"person|event|location|evidence|organization|time", "name":"краткое уникальное название", "properties":{{"role":"процессуальная роль person", "birth_date":"дата рождения person", "birth_place":"место рождения person", "citizenship":"гражданство person", "education":"образование person", "occupation":"профессия person", "workplace":"место работы person", "position":"должность person", "residence":"место проживания person", "event_type":"тип event", "date":"дата event", "time":"время event", "description":"что произошло", "topic":"тема разговора или звонка"}}}}],
+  "relations": [{{"from":"точное name первой сущности", "type":"PARTICIPATED_IN|OCCURRED_AT|OCCURRED_AT_TIME|HAS_EVIDENCE|WORKS_AT|WORKED_AT|MARRIED_TO|PARENT_OF|CHILD_OF|RELATIVE_OF|LIVES_AT|BORN_IN|KNOWS|RELATED_TO", "to":"точное name второй сущности", "properties":{{"event_role":"роль участника в событии", "confidence":0.0, "quote":"короткая дословная опора"}}}}]
 }}\n
 Построй предметный граф, а не список упоминаний. Обязательно извлеки ВСЕ явно названные персоны,
 организации, места и значимые действия из всего текста. Создай отдельную сущность event для каждого
@@ -460,6 +474,8 @@ class QwenExtractor:
 OCCURRED_AT_TIME: event -> time. Не связывай человека напрямую с датой события. Родство, знакомство,
 место жительства и работу связывай напрямую: MARRIED_TO, PARENT_OF/CHILD_OF, RELATIVE_OF, KNOWS,
 LIVES_AT, WORKS_AT/WORKED_AT. Работодатель всегда должен быть отдельной organization.
+Место рождения и место проживания создавай как отдельные location и связывай соответственно
+BORN_IN и LIVES_AT. Не включай в properties номера паспорта, СНИЛС, ИНН, телефоны и банковские реквизиты.
 Используй для персоны наиболее полное ФИО из документа во всех entities и relations. Инициалы,
 краткое имя и полное ФИО одного человека не должны становиться разными сущностями; варианты имени
 запиши в properties.aliases.
@@ -694,8 +710,17 @@ class Neo4jGraphWriter:
             properties = value.get("properties") if isinstance(value.get("properties"), dict) else {}
             properties = {key: item for key, item in properties.items() if isinstance(item, (str, int, float, bool, list))}
             if entity_type == "person":
+                properties = {key: item for key, item in properties.items()
+                              if key.casefold() not in SENSITIVE_PERSON_FIELDS}
                 role = str(properties.pop("role", properties.get("роль", "не установлена"))).strip().lower()
                 properties["роль"] = role or "не установлена"
+                person_key_names = {
+                    "birth_date": "дата_рождения", "birth_place": "место_рождения",
+                    "citizenship": "гражданство", "education": "образование",
+                    "occupation": "профессия", "workplace": "место_работы",
+                    "position": "должность", "residence": "место_проживания",
+                }
+                properties = {person_key_names.get(key, key): item for key, item in properties.items()}
             elif entity_type == "event":
                 key_names = {"event_type": "тип", "date": "дата", "time": "время",
                              "description": "описание", "topic": "тема", "result": "результат"}

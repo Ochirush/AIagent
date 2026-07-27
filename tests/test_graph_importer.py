@@ -51,6 +51,42 @@ class GraphImporterTests(unittest.TestCase):
         self.assertNotIn("internal_note", properties["embedding_text"])
         self.assertEqual(len(properties["embedding_source_hash"]), 64)
 
+    def test_adds_personal_data_to_embedding_but_excludes_identifiers(self):
+        entities = Neo4jGraphWriter._normalise_entities([{
+            "type": "person", "name": "Иванов Иван Иванович",
+            "properties": {
+                "role": "свидетель", "birth_date": "15.04.1985",
+                "birth_place": "г. Калуга", "citizenship": "Российская Федерация",
+                "education": "высшее", "occupation": "инженер",
+                "workplace": "ООО Строймонтаж", "position": "прораб",
+                "residence": "г. Калуга", "passport_number": "00 00 000000",
+                "phone": "+7 900 000-00-00",
+            },
+        }], "case", "document")
+        properties = entities[0]["properties"]
+        text = properties["embedding_text"]
+        self.assertIn("Дата рождения: 15.04.1985", text)
+        self.assertIn("Место рождения: г. Калуга", text)
+        self.assertIn("Место работы: ООО Строймонтаж", text)
+        self.assertIn("Должность: прораб", text)
+        self.assertNotIn("00 00 000000", text)
+        self.assertNotIn("+7 900", text)
+        self.assertNotIn("passport_number", properties)
+        self.assertNotIn("phone", properties)
+        self.assertEqual(properties["дата_рождения"], "15.04.1985")
+
+    def test_accepts_birth_place_relation(self):
+        entities = Neo4jGraphWriter._normalise_entities([
+            {"type": "person", "name": "Иванов Иван", "properties": {}},
+            {"type": "location", "name": "г. Калуга", "properties": {}},
+        ], "case", "document")
+        by_name = {entity["name"].casefold(): entity for entity in entities}
+        relations = Neo4jGraphWriter._normalise_relations(
+            [{"from": "Иванов Иван", "type": "BORN_IN", "to": "г. Калуга", "properties": {}}],
+            by_name,
+        )
+        self.assertEqual(relations[0]["type"], "РОДИЛСЯ_В")
+
     def test_marks_time_as_not_ready_for_embedding(self):
         entities = Neo4jGraphWriter._normalise_entities(
             [{"type": "time", "name": "11.02.2015", "properties": {}}], "case", "document")
