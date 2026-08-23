@@ -1,5 +1,3 @@
-version: '3.8'
-
 services:
   neo4j:
     image: neo4j:5.26.0-community
@@ -17,7 +15,18 @@ services:
       - neo4j_logs:/logs
       - neo4j_import:/import
 
+  qdrant:
+    image: qdrant/qdrant:v1.15.4
+    container_name: qdrant-ai-doznavatel
+    restart: unless-stopped
+    ports:
+      - "6333:6333"
+      - "6334:6334"
+    volumes:
+      - qdrant_data:/qdrant/storage
+
 volumes:
   neo4j_data:
   neo4j_logs:
   neo4j_import:
+  qdrant_data:

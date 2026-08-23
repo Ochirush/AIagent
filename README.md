@@ -53,3 +53,37 @@ python graph_importer.py OCR_Результаты --password password123
 ```bash
 python -m unittest discover -s tests -v
 ```
+
+## Векторный поиск: Neo4j + Qdrant
+
+После импорта графа скопируйте `.env.example` в `.env` и заполните подключения.
+Файл `.env` исключён из Git. Для локального Qdrant:
+
+```powershell
+docker compose up -d qdrant
+python -m pip install -r requirements.txt
+python index_vectors.py --prune
+```
+
+Версия Python-клиента Qdrant зафиксирована в одной минорной линии с сервером
+из `docker-compose.yml`, чтобы локальный запуск не выдавал предупреждение о несовместимости.
+
+Индексируются только узлы с `embedding_ready=true`, `embedding_text` и устойчивым
+`id`. Повторный запуск пересчитывает лишь новые и изменённые тексты по
+`embedding_source_hash`; `--prune` удаляет устаревшие точки. При смене модели:
+
+```powershell
+python index_vectors.py --recreate
+```
+
+Семантический поиск с непосредственным графовым контекстом:
+
+```powershell
+python search_vectors.py "кто описывал обстоятельства конфликта"
+python search_vectors.py
+```
+
+Минимальная релевантность задаётся через `SEARCH_MIN_SCORE` или параметр
+`--min-score`. Это не позволяет выдавать любой узел, когда подходящего ответа нет.
+
+Для Qdrant Cloud замените `QDRANT_URL` и `QDRANT_API_KEY` в локальном `.env`.

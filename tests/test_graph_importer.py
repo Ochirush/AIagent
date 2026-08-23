@@ -133,6 +133,28 @@ class GraphImporterTests(unittest.TestCase):
         self.assertFalse(entities[0]["properties"]["embedding_ready"])
         self.assertNotIn("embedding_text", entities[0]["properties"])
 
+    def test_enriches_sparse_person_with_event_context(self):
+        entities = Neo4jGraphWriter._normalise_entities([
+            {"type": "person", "name": "Петров Пётр", "properties": {"role": "свидетель"}},
+            {"type": "event", "name": "Телефонный звонок", "properties": {
+                "event_type": "звонок",
+                "description": (
+                    "Жена позвонила мужу в состоянии сильного волнения и сообщила, "
+                    "что во дворе несколько человек избивают мужчину"
+                ),
+            }},
+        ], "case", "document")
+        by_name = {entity["name"].casefold(): entity for entity in entities}
+        relations = Neo4jGraphWriter._normalise_relations([{
+            "from": "Петров Пётр", "type": "PARTICIPATED_IN", "to": "Телефонный звонок",
+            "properties": {"event_role": "получатель звонка"},
+        }], by_name)
+        Neo4jGraphWriter._enrich_embeddings_from_relations(entities, relations)
+        person = next(entity for entity in entities if entity["label"] == "Person")
+        self.assertTrue(person["properties"]["embedding_ready"])
+        self.assertIn("избивают мужчину", person["properties"]["embedding_text"])
+        self.assertIn("получатель звонка", person["properties"]["embedding_text"])
+
     def test_merges_incomplete_name_variants_and_rewrites_relations(self):
         cleaned = QwenExtractor._clean_extraction({
             "entities": [
