@@ -552,9 +552,11 @@ class Neo4jGraphWriter:
         case_id = stable_id("case", case_number)
         entities = self._normalise_entities(extraction.get("entities", []), case_id, document_id)
         by_name = {entity["name"].casefold(): entity for entity in entities}
+        relations = self._normalise_relations(extraction.get("relations", []), by_name)
+        self._enrich_embeddings_from_relations(entities, relations)
         with self.driver.session() as session:
             session.execute_write(self._write_transaction, document_id, case_id, source, text, case_number, entities,
-                                  extraction.get("relations", []), by_name)
+                                  relations)
 
     @staticmethod
     def _normalised_name(value: str) -> list[str]:
@@ -589,7 +591,7 @@ class Neo4jGraphWriter:
 
     @staticmethod
     def _write_transaction(tx: Any, document_id: str, case_id: str, source: Path, text: str, case_number: str,
-                           entities: list[dict[str, Any]], relations: list[dict[str, Any]], by_name: dict[str, dict[str, Any]]) -> None:
+                           entities: list[dict[str, Any]], relations: list[dict[str, Any]]) -> None:
         tx.run("MERGE (c:Case {number:$number}) ON CREATE SET c.id=$id", id=case_id, number=case_number)
         tx.run("MERGE (d:Document {id:$id}) "
                "SET d.name=$name, d.path=$path, d.text=$text, d.imported_at=datetime(), "
@@ -612,7 +614,7 @@ class Neo4jGraphWriter:
                 tx.run("MATCH (n {id:$entity_id}),(c:Case {number:$case_number}) "
                        "MERGE (n)-[:ОТНОСИТСЯ_К_ДЕЛУ]->(c)",
                        entity_id=entity["id"], case_number=case_number)
-        for relation in Neo4jGraphWriter._normalise_relations(relations, by_name):
+        for relation in relations:
             tx.run(f"MATCH (a {{id:$from_id}}),(b {{id:$to_id}}) MERGE (a)-[r:{relation['type']}]->(b) SET r += $properties",
                    from_id=relation["from_id"], to_id=relation["to_id"], properties=relation["properties"])
 
@@ -651,7 +653,8 @@ class Neo4jGraphWriter:
         return result
 
     @staticmethod
-    def _validated_generated_embedding_text(value: Any) -> str:
+    def _validated_generated_embedding_text(value: Any, min_words: int = 40,
+                                             min_sentences: int = 3) -> str:
         text = re.sub(r"\s+", " ", str(value or "")).strip()
         word_count = len(re.findall(r"[\wЁё-]+", text, flags=re.UNICODE))
         sentence_count = len(re.findall(r"[.!?](?:\s|$)", text))
@@ -662,11 +665,63 @@ class Neo4jGraphWriter:
             r"(?:\+7|8)[\s()-]*\d{3}[\s()-]*\d{3}[\s-]*\d{2}[\s-]*\d{2}",
             r"\b\d{2}\s?\d{2}\s?\d{6}\b",
         )
-        if not (40 <= word_count <= 100 and 3 <= sentence_count <= 6):
+        if not (min_words <= word_count <= 100 and min_sentences <= sentence_count <= 6):
             return ""
         if forbidden_start or any(re.search(pattern, text, flags=re.IGNORECASE) for pattern in sensitive_patterns):
             return ""
         return text
+
+    @staticmethod
+    def _enrich_embeddings_from_relations(entities: list[dict[str, Any]],
+                                          relations: list[dict[str, Any]]) -> None:
+        """Prepare sparse entities using factual context already present in graph relations."""
+        by_id = {entity["id"]: entity for entity in entities}
+        context: dict[str, list[str]] = {entity_id: [] for entity_id in by_id}
+        for relation in relations:
+            source, target = by_id.get(relation["from_id"]), by_id.get(relation["to_id"])
+            if not source or not target:
+                continue
+            relation_type = relation["type"]
+            source_name, target_name = source["name"], target["name"]
+            target_description = str(target["properties"].get("описание", "")).strip()
+            source_description = str(source["properties"].get("описание", "")).strip()
+            if relation_type == "УЧАСТВОВАЛ_В":
+                event_role = str(relation.get("properties", {}).get("роль_в_событии", "")).strip()
+                role_suffix = f" в качестве {event_role}" if event_role else ""
+                sentence = f"{source_name} участвовал в событии «{target_name}»{role_suffix}."
+                if target_description:
+                    sentence += f" По материалам дела, {target_description.rstrip('.')}."
+                context[source["id"]].append(sentence)
+                context[target["id"]].append(f"С событием связан участник {source_name}{role_suffix}.")
+            elif relation_type in {"РАБОТАЕТ_В", "РАБОТАЛ_В"}:
+                tense = "работает" if relation_type == "РАБОТАЕТ_В" else "ранее работал"
+                context[source["id"]].append(f"В материалах дела указано, что {source_name} {tense} в {target_name}.")
+                context[target["id"]].append(f"С организацией связан {source_name}, который {tense} здесь.")
+            elif relation_type == "ПРОИЗОШЛО_В":
+                detail = f" При этом {source_description.rstrip('.')}." if source_description else ""
+                context[target["id"]].append(f"В этом месте произошло событие «{source_name}».{detail}")
+            elif relation_type in {"СУПРУГ_СУПРУГА", "РОДИТЕЛЬ", "РЕБЕНОК", "РОДСТВЕННИК"}:
+                context[source["id"]].append(
+                    f"{source_name} состоит в родственной связи с {target_name}; в графе она обозначена как «{relation_type.lower()}»."
+                )
+
+        for entity in entities:
+            properties = entity["properties"]
+            if properties.get("embedding_ready"):
+                continue
+            own_text = Neo4jGraphWriter._fallback_natural_embedding_text(
+                str(properties.get("entity_type", "")), entity["name"], properties
+            )
+            candidate = " ".join(part for part in [*context[entity["id"]], own_text] if part).strip()
+            embedding_text = Neo4jGraphWriter._validated_generated_embedding_text(
+                candidate, min_words=20, min_sentences=2
+            )
+            if embedding_text:
+                properties.update({
+                    "embedding_ready": True,
+                    "embedding_text": embedding_text,
+                    "embedding_source_hash": hashlib.sha256(embedding_text.encode("utf-8")).hexdigest(),
+                })
 
     @staticmethod
     def _fallback_natural_embedding_text(entity_type: str, name: str,
@@ -768,7 +823,8 @@ class Neo4jGraphWriter:
                 "embedding_source_hash": hashlib.sha256(generated_text.encode("utf-8")).hexdigest(),
             }
         embedding_text = Neo4jGraphWriter._validated_generated_embedding_text(
-            Neo4jGraphWriter._fallback_natural_embedding_text(entity_type, name, properties)
+            Neo4jGraphWriter._fallback_natural_embedding_text(entity_type, name, properties),
+            min_words=20, min_sentences=2,
         )
         if not embedding_text:
             return {"embedding_ready": False}

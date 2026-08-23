@@ -63,7 +63,8 @@ class QdrantStore:
                 points_selector=models.PointIdsList(points=[point_id(value) for value in node_ids]), wait=True,
             )
 
-    def search(self, vector: list[float], limit: int):
+    def search(self, vector: list[float], limit: int, min_score: float | None = None):
         return self.client.query_points(
-            collection_name=self.collection, query=vector, limit=limit, with_payload=True,
+            collection_name=self.collection, query=vector, limit=limit,
+            score_threshold=min_score, with_payload=True,
         ).points

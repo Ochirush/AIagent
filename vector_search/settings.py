@@ -18,6 +18,7 @@ class Settings:
     labels: tuple[str, ...]
     batch_size: int
     top_k: int
+    min_score: float
 
 
 def load_settings() -> Settings:
@@ -41,4 +42,5 @@ def load_settings() -> Settings:
         embedding_model=os.getenv("EMBEDDING_MODEL", "intfloat/multilingual-e5-base").strip(),
         labels=labels, batch_size=max(1, int(os.getenv("VECTOR_BATCH_SIZE", "32"))),
         top_k=max(1, int(os.getenv("SEARCH_TOP_K", "5"))),
+        min_score=max(0.0, min(1.0, float(os.getenv("SEARCH_MIN_SCORE", "0.75")))),
     )

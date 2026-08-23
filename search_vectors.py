@@ -21,12 +21,18 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Семантический поиск Qdrant с контекстом Neo4j")
     parser.add_argument("query", nargs="*")
     parser.add_argument("--top-k", type=int, default=None)
+    parser.add_argument("--min-score", type=float, default=None)
     args = parser.parse_args()
     settings = load_settings()
     embedder, qdrant = E5Embedder(settings.embedding_model), QdrantStore(settings)
 
     def run(query: str, neo4j: Neo4jStore) -> None:
-        for hit in qdrant.search(embedder.query(query), args.top_k or settings.top_k):
+        hits = qdrant.search(embedder.query(query), args.top_k or settings.top_k,
+                             settings.min_score if args.min_score is None else args.min_score)
+        if not hits:
+            print("Подходящих результатов с заданной релевантностью не найдено.")
+            return
+        for hit in hits:
             payload = hit.payload or {}
             print_hit(hit, neo4j.fetch_context(str(payload.get("neo4j_id", ""))))
 

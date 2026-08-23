@@ -8,7 +8,8 @@ class E5Embedder:
 
     @property
     def dimension(self) -> int:
-        dimension = self._model.get_sentence_embedding_dimension()
+        getter = getattr(self._model, "get_embedding_dimension", None)
+        dimension = getter() if getter else self._model.get_sentence_embedding_dimension()
         if dimension is None:
             raise RuntimeError("Модель не сообщила размерность embedding")
         return int(dimension)

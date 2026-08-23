@@ -65,6 +65,9 @@ python -m pip install -r requirements.txt
 python index_vectors.py --prune
 ```
 
+Версия Python-клиента Qdrant зафиксирована в одной минорной линии с сервером
+из `docker-compose.yml`, чтобы локальный запуск не выдавал предупреждение о несовместимости.
+
 Индексируются только узлы с `embedding_ready=true`, `embedding_text` и устойчивым
 `id`. Повторный запуск пересчитывает лишь новые и изменённые тексты по
 `embedding_source_hash`; `--prune` удаляет устаревшие точки. При смене модели:
@@ -79,5 +82,8 @@ python index_vectors.py --recreate
 python search_vectors.py "кто описывал обстоятельства конфликта"
 python search_vectors.py
 ```
+
+Минимальная релевантность задаётся через `SEARCH_MIN_SCORE` или параметр
+`--min-score`. Это не позволяет выдавать любой узел, когда подходящего ответа нет.
 
 Для Qdrant Cloud замените `QDRANT_URL` и `QDRANT_API_KEY` в локальном `.env`.

@@ -1,6 +1,6 @@
 neo4j>=5.0,<6.0
 requests>=2.31,<3.0
 python-dotenv>=1.0,<2.0
-qdrant-client>=1.10,<2.0
+qdrant-client>=1.15,<1.16
 sentence-transformers>=3.0,<6.0
 tqdm>=4.66,<5.0
