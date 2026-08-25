@@ -22,7 +22,10 @@ def main() -> None:
     indexed = {} if args.recreate else qdrant.indexed_state()
     changed = [
         node for node in nodes
-        if indexed.get(node["id"]) != (node["source_hash"], settings.embedding_model)
+        if indexed.get(node["id"]) != (
+            node["source_hash"], settings.embedding_model,
+            tuple(sorted(str(value) for value in node.get("case_numbers", []))),
+        )
     ]
     print(f"Новых или изменённых узлов: {len(changed)}")
     for start in tqdm(range(0, len(changed), settings.batch_size), desc="Индексация"):

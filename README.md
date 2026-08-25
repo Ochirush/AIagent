@@ -80,10 +80,12 @@ python index_vectors.py --recreate
 
 ```powershell
 python search_vectors.py "кто описывал обстоятельства конфликта"
+python search_vectors.py "кто сообщил об избиении" --case 152320033
 python search_vectors.py
 ```
 
 Минимальная релевантность задаётся через `SEARCH_MIN_SCORE` или параметр
 `--min-score`. Это не позволяет выдавать любой узел, когда подходящего ответа нет.
+Параметр `--case` ограничивает результаты узлами одного уголовного дела.
 
 Для Qdrant Cloud замените `QDRANT_URL` и `QDRANT_API_KEY` в локальном `.env`.
