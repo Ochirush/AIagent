@@ -25,8 +25,10 @@ class Neo4jStore:
         WHERE n.embedding_ready = true AND n.embedding_text IS NOT NULL
           AND n.embedding_source_hash IS NOT NULL AND n.id IS NOT NULL
           AND (size($labels) = 0 OR any(label IN labels(n) WHERE label IN $labels))
+        OPTIONAL MATCH (n)-[:ОТНОСИТСЯ_К_ДЕЛУ|УЧАСТВУЕТ_В_ДЕЛЕ]->(c:Case)
         RETURN n.id AS id, labels(n) AS labels, n.name AS name,
-               n.embedding_text AS text, n.embedding_source_hash AS source_hash
+               n.embedding_text AS text, n.embedding_source_hash AS source_hash,
+               collect(DISTINCT c.number) AS case_numbers
         ORDER BY n.id
         """
         with self.driver.session(default_access_mode="READ") as session:

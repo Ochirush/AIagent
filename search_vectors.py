@@ -22,13 +22,16 @@ def main() -> None:
     parser.add_argument("query", nargs="*")
     parser.add_argument("--top-k", type=int, default=None)
     parser.add_argument("--min-score", type=float, default=None)
+    parser.add_argument("--case", dest="case_number", default=None,
+                        help="Искать только среди узлов указанного номера дела")
     args = parser.parse_args()
     settings = load_settings()
     embedder, qdrant = E5Embedder(settings.embedding_model), QdrantStore(settings)
 
     def run(query: str, neo4j: Neo4jStore) -> None:
         hits = qdrant.search(embedder.query(query), args.top_k or settings.top_k,
-                             settings.min_score if args.min_score is None else args.min_score)
+                             settings.min_score if args.min_score is None else args.min_score,
+                             case_number=args.case_number)
         if not hits:
             print("Подходящих результатов с заданной релевантностью не найдено.")
             return
